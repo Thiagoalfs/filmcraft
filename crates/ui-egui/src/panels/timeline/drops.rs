@@ -253,13 +253,56 @@ fn transition_plan(app: &FilmcraftApp, seq: &Sequence, effect: &str, l: &Landing
     Some(TransitionPlan { command: "effects.apply", params, range: TimeRange::new(tr.start, tr.duration), cut, label })
 }
 
+/// Clips an effect or preset drop targets: if the clip under the pointer is in the active
+/// selection, every selected clip on an unlocked track of matching kind; otherwise just that clip.
+fn effect_drop_targets(app: &FilmcraftApp, seq: &Sequence, effect: &str, hovered: &Landing) -> Vec<ClipId> {
+    let want_kind = if let Some(name) = effect.strip_prefix("preset:") {
+        let _ = name;
+        None
+    } else if effect.starts_with(crate::drag::LUMETRI_PRESET_PREFIX) {
+        Some(TrackKind::Video)
+    } else {
+        filmcraft_project::find_effect(effect).map(|d| match d.kind {
+            filmcraft_project::EffectKind::Video | filmcraft_project::EffectKind::VideoTransition => TrackKind::Video,
+            filmcraft_project::EffectKind::Audio | filmcraft_project::EffectKind::AudioTransition => TrackKind::Audio,
+        })
+    };
+    let sel = &app.session.state.selection;
+    if sel.len() <= 1 || !sel.contains(&hovered.clip) {
+        return vec![hovered.clip];
+    }
+    let mut out = Vec::new();
+    for &cid in sel {
+        if let Some((tid, _)) = seq.find_item(cid)
+            && let Some(tr) = seq.track(tid)
+            && !tr.locked
+            && want_kind.is_none_or(|k| tr.kind == k)
+            && !out.contains(&cid)
+        {
+            out.push(cid);
+        }
+    }
+    if out.is_empty() { vec![hovered.clip] } else { out }
+}
+
 fn effect_preview(app: &FilmcraftApp, seq: &Sequence, spot: &Spot, effect: &str) -> Option<DropPreview> {
     let l = landing(seq, spot)?;
     if transition_kind(effect).is_some() {
         let plan = transition_plan(app, seq, effect, &l, spot.at)?;
         return Some(DropPreview::span(l.track, plan.range, plan.cut, plan.label));
     }
-    Some(DropPreview::outline(l.track, TimeRange::new(l.start, l.end - l.start)))
+    let targets = effect_drop_targets(app, seq, effect, &l);
+    if targets.len() <= 1 {
+        return Some(DropPreview::outline(l.track, TimeRange::new(l.start, l.end - l.start)));
+    }
+    let bands: Vec<DropBand> = targets
+        .into_iter()
+        .filter_map(|cid| {
+            let (tid, it) = seq.find_item(cid)?;
+            Some(DropBand::new(TimeRange::new(it.start, it.duration), format!("effectPreview.{}", cid.0)).track(lane_id(tid)))
+        })
+        .collect();
+    Some(if bands.is_empty() { DropPreview::outline(l.track, TimeRange::new(l.start, l.end - l.start)) } else { DropPreview::Bands(bands) })
 }
 
 /// The preview rule of the items, sources, templates, effects and Media Browser files dragged over
@@ -527,7 +570,7 @@ fn apply_template(app: &mut FilmcraftApp, spot: &Spot, template: &str) {
 }
 
 fn apply_effect(app: &mut FilmcraftApp, spot: &Spot, effect: &str) {
-    let (clip, transition) = {
+    let (targets, transition) = {
         let Some(seq) = app.session.active_sequence() else { return };
         let Some(l) = landing(seq, spot) else { return };
         let transition = if transition_kind(effect).is_some() {
@@ -536,20 +579,22 @@ fn apply_effect(app: &mut FilmcraftApp, spot: &Spot, effect: &str) {
         } else {
             None
         };
-        (l.clip, transition)
+        let targets = if transition.is_some() { vec![l.clip] } else { effect_drop_targets(app, seq, effect, &l) };
+        (targets, transition)
     };
+    let ids: Vec<u64> = targets.iter().map(|c| c.0).collect();
     let result = if let Some(name) = effect.strip_prefix("preset:") {
-        app.session.execute("presets.apply", json!({"preset": name, "clips": [clip.0]}))
+        app.session.execute("presets.apply", json!({"preset": name, "clips": ids}))
     } else if let Some(name) = effect.strip_prefix(crate::drag::LUMETRI_PRESET_PREFIX) {
-        app.session.execute("lumetri.applyPreset", json!({"name": name, "clips": [clip.0]}))
+        app.session.execute("lumetri.applyPreset", json!({"name": name, "clips": ids}))
     } else if let Some((command, params)) = transition {
         app.session.execute(command, params)
     } else {
-        app.session.execute("effects.apply", json!({"effect": effect, "clips": [clip.0]}))
+        app.session.execute("effects.apply", json!({"effect": effect, "clips": ids}))
     };
     match result {
         Ok(_) => {
-            if let Err(e) = app.session.execute("timeline.select", json!({"clips": [clip.0]})) {
+            if let Err(e) = app.session.execute("timeline.select", json!({"clips": ids})) {
                 fail(app, e);
             }
         }
