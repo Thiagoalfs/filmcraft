@@ -628,6 +628,30 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                                         .sizing(craft::ui::contract::Sizing::FillWidth)
                                         .automation_key("graphics.sourceText")
                                         .show(ui);
+                                    // Sync a non-empty text selection in Source Text with the Program monitor's
+                                    // graphic text session so character controls (Font, Size, Fill, etc.) apply
+                                    // to the selected range and the preview highlights it.
+                                    let text_widget =
+                                        craft::ui::runtime::memory::sub(text.response.id, ("text", craft::behavior::PartKey::new("text")));
+                                    let text_focused = ui.ctx().memory(|m| m.focused()) == Some(text_widget);
+                                    if text_focused {
+                                        let sel_range = egui::text_edit::TextEditState::load(ui.ctx(), text_widget)
+                                            .and_then(|st| st.cursor.char_range())
+                                            .map(|r| (usize::from(r.secondary.index), usize::from(r.primary.index)));
+                                        match sel_range {
+                                            Some((a, b)) if a != b => {
+                                                session::sync_from_source_text(app, clip.0, l, a, b);
+                                                cx.range = Some((a.min(b), a.max(b)));
+                                            }
+                                            Some(_) => {
+                                                if app.ui.gfx_edit.as_ref().is_some_and(|ed| ed.clip == clip.0 && ed.layer == l) {
+                                                    session::end(app);
+                                                }
+                                                cx.range = None;
+                                            }
+                                            None => {}
+                                        }
+                                    }
                                     for event in text.events {
                                         let value = event.value().cloned().unwrap_or_else(|| s.clone());
                                         cx.edits.push((event.map(Value::from), "graphics.setText".into(), json!({"clip": clip.0, "layer": l, "text": value})));
@@ -875,16 +899,29 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                                 object.insert("clips".into(), json!(group));
                             }
                         }
+                        let mut expanded = Vec::with_capacity(cx.actions.len());
+                        for (command, params) in cx.actions.drain(..) {
+                            if command == "graphics.align"
+                                && let Some(how) = params.get("align").and_then(Value::as_str).map(str::to_owned)
+                            {
+                                for &cid in &group {
+                                    expanded.push((command.clone(), json!({"clip": cid, "align": how})));
+                                }
+                            } else {
+                                expanded.push((command, params));
+                            }
+                        }
+                        cx.actions = expanded;
                     }
                     actions.append(&mut cx.actions);
                     let picker_open = cx.picker_open;
                     for (event, command, params) in cx.edits {
                         // A style button pressed on the selected characters leaves the text session going:
-                        // the text editor takes the keyboard back, so the selection keeps extending. An open
-                        // colour picker keeps it: taking it would close the picker under the user's edit.
+                        // the text editor takes the keyboard back when the session started on the Program monitor.
                         if command == "graphics.setCharStyle"
                             && !picker_open
                             && let Some(edit) = app.ui.gfx_edit.as_mut()
+                            && edit.panel != Some(crate::dock::PanelKind::Properties)
                         {
                             edit.focus = true;
                             edit.focus_passes = 0;

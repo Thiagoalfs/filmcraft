@@ -34,6 +34,32 @@ pub(crate) fn start(app: &mut FilmcraftApp, clip: u64, layer: usize, sel: TextSe
     });
 }
 
+/// Sync the character selection from the Properties panel's Source Text field into the active
+/// graphic edit session without stealing keyboard focus to the Program monitor.
+pub(crate) fn sync_from_source_text(app: &mut FilmcraftApp, clip: u64, layer: usize, anchor: usize, caret: usize) {
+    if let Some(edit) = app.ui.gfx_edit.as_mut().filter(|e| e.clip == clip && e.layer == layer) {
+        edit.anchor = anchor;
+        edit.caret = caret;
+        edit.upstream = false;
+        edit.focus = false;
+        return;
+    }
+    let Some((uid, fingerprint)) = current_layer_identity(&app.session, clip, layer) else { return };
+    app.ui.gfx_edit = Some(GfxEdit {
+        clip,
+        layer,
+        caret,
+        anchor,
+        upstream: false,
+        uid,
+        fingerprint,
+        panel: Some(PanelKind::Properties),
+        focus: false,
+        focus_passes: 0,
+        epoch: Some(app.session.document_epoch),
+    });
+}
+
 /// Keep the edited text and end the session.
 pub(crate) fn end(app: &mut FilmcraftApp) {
     app.ui.gfx_edit = None;

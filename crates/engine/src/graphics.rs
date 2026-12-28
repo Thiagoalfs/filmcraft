@@ -278,9 +278,43 @@ fn apply_props(e: &mut EffectInstance, props: &serde_json::Map<String, Value>, m
             && let Some(x) = e.layer.as_mut()
         {
             x.runs = filmcraft_project::graphic_design::adjust_runs(a, b, &x.runs);
+        } else if let Some(x) = e.layer.as_mut()
+            && !x.runs.is_empty()
+        {
+            // Setting a layer-wide text property clears per-character overrides of that same field
+            // so the change actually takes effect on styled/duplicated text clips (and across multi-clip edits).
+            clear_run_field(&mut x.runs, id);
         }
     }
     Ok(counts)
+}
+
+fn clear_run_field(runs: &mut Vec<filmcraft_project::StyleRun>, id: &str) {
+    for r in runs.iter_mut() {
+        match id {
+            "font" => r.style.font = None,
+            "font_style" => r.style.font_style = None,
+            "size" => r.style.size = None,
+            "fill_color" => r.style.fill = None,
+            "stroke" => r.style.stroke = None,
+            "stroke_color" => r.style.stroke_color = None,
+            "stroke_width" => r.style.stroke_width = None,
+            "stroke_type" => r.style.stroke_type = None,
+            "stroke2" => r.style.stroke2 = None,
+            "stroke2_color" => r.style.stroke2_color = None,
+            "stroke2_width" => r.style.stroke2_width = None,
+            "stroke2_type" => r.style.stroke2_type = None,
+            "faux_bold" => r.style.faux_bold = None,
+            "faux_italic" => r.style.faux_italic = None,
+            "underline" => r.style.underline = None,
+            "strikethrough" => r.style.strikethrough = None,
+            "tracking" => r.style.tracking = None,
+            "baseline_shift" => r.style.baseline_shift = None,
+            "caps" => r.style.caps = None,
+            _ => return,
+        }
+    }
+    runs.retain(|r| !r.style.is_empty());
 }
 
 /// Set properties `props` on a layer (keyframe-aware at time `tl`). Changing the text keeps
